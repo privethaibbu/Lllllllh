@@ -1,0 +1,128 @@
+import asyncio
+from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+import sqlite3
+
+# ===== CONFIG =====
+BOT_TOKEN = "8253547091:AAFWg9jfLOm39_jDunUFwkXV8Mqg7I5B6LU"
+API_ID = 2040  # Keep unless you have your own
+API_HASH = "b18441a1ff607e10a989891a5462e627"
+ADMIN_ID = 7649370492
+CHANNELS = ["@oy_baby", "https://t.me/+awf29JmwD4JmYjRl"]
+# ==================
+
+# Database setup
+conn = sqlite3.connect("referrals.db", check_same_thread=False)
+cur = conn.cursor()
+cur.execute("""
+CREATE TABLE IF NOT EXISTS users (
+  user_id INTEGER PRIMARY KEY, 
+  name TEXT, 
+  referrals INTEGER DEFAULT 0, 
+  invited_by INTEGER
+)""")
+conn.commit()
+
+app = Client("referral_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+async def is_joined(client, user_id):
+    for channel in CHANNELS:
+        try:
+            member = await client.get_chat_member(channel, user_id)
+            if member.status not in ("member", "administrator", "creator"):
+                return False
+        except:
+            return False
+    return True
+
+@app.on_message(filters.command("start"))
+async def start(client, message):
+    ref_id = None
+    if len(message.command) > 1:
+        try:
+            ref_id = int(message.command[1])
+        except:
+            pass
+
+    user_id = message.from_user.id
+    name = message.from_user.first_name
+
+    cur.execute("SELECT * FROM users WHERE user_id = ?", (user_id,))
+    data = cur.fetchone()
+    if not data:
+        cur.execute(
+            "INSERT INTO users (user_id, name, referrals, invited_by) VALUES (?, ?, 0, ?)",
+            (user_id, name, ref_id)
+        )
+        conn.commit()
+        if ref_id and ref_id != user_id:
+            cur.execute(
+                "UPDATE users SET referrals = referrals + 1 WHERE user_id = ?",
+                (ref_id,)
+            )
+            conn.commit()
+
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Verify Join", callback_data="verify")]
+    ])
+    await message.reply_text(
+        f"👋 Hello {name}!\n\n"
+        "📢 Please join these channels first:\n"
+        f"1️⃣ {CHANNELS[0]}\n"
+        f"2️⃣ {CHANNELS[1]}\n\n"
+        "Then press Verify Join ✅",
+        reply_markup=kb
+    )
+
+@app.on_callback_query(filters.regex("verify"))
+async def verify(client, callback_query):
+    user_id = callback_query.from_user.id
+    if await is_joined(client, user_id):
+        invite_link = f"https://t.me/{client.me.username}?start={user_id}"
+        cur.execute("SELECT referrals FROM users WHERE user_id = ?", (user_id,))
+        count = cur.fetchone()[0]
+        await callback_query.message.reply_text(
+            f"🎉 Verification successful!\n\n"
+            f"🔗 Your invite link: {invite_link}\n"
+            f"📨 Invites: {count}"
+        )
+    else:
+        await callback_query.message.reply_text(
+            "🚫 You have not joined all required channels yet."
+        )
+
+@app.on_message(filters.command("leaderboard"))
+async def leaderboard(client, message):
+    cur.execute(
+        "SELECT name, referrals FROM users ORDER BY referrals DESC LIMIT 10"
+    )
+    top_users = cur.fetchall()
+    text = "🏆 Top Inviters 🏆\n\n"
+    for i, (name, referrals) in enumerate(top_users, start=1):
+        text += f"{i}. {name} — {referrals} invites\n"
+    await message.reply_text(text)
+
+@app.on_message(filters.command("profile"))
+async def profile(client, message):
+    user_id = message.from_user.id
+    cur.execute(
+        "SELECT referrals FROM users WHERE user_id = ?", (user_id,)
+    )
+    data = cur.fetchone()
+    count = data[0] if data else 0
+    invite_link = f"https://t.me/{client.me.username}?start={user_id}"
+    await message.reply_text(
+        f"🆔 ID: {user_id}\n"
+        f"👤 Name: {message.from_user.first_name}\n"
+        f"📨 Invites: {count}\n\n"
+        f"🔗 Invite Link: {invite_link}"
+    )
+
+@app.on_message(filters.command("stats") & filters.user(ADMIN_ID))
+async def stats(client, message):
+    cur.execute("SELECT COUNT(*) FROM users")
+    total = cur.fetchone()[0]
+    await message.reply_text(f"📊 Total users registered: {total}")
+
+print("Bot is running...")
+app.run()
